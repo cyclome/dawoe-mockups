@@ -1,0 +1,232 @@
+<!doctype html>
+<html lang="da">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>DAWOE — difficulty playground</title>
+</head>
+<body>
+
+<style>
+  body { margin:0; background:#fafafa; color:#111;
+    font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Arial,sans-serif; }
+  header { padding:26px 24px 4px; max-width:1000px; margin:0 auto; }
+  h1 { font-size:24px; margin:0 0 6px; }
+  .sub { color:#555; font-size:14px; margin:0; line-height:1.5; max-width:84ch; }
+  .panel { max-width:1000px; margin:18px auto 0; padding:0 24px;
+    display:grid; grid-template-columns:repeat(auto-fit,minmax(230px,1fr)); gap:20px; }
+  .ctl label { display:block; font-weight:600; font-size:14px; margin-bottom:6px; }
+  .ctl .val { font-weight:700; }
+  .ctl input[type=range] { width:100%; accent-color:#111; }
+  .ctl .hint { color:#777; font-size:12px; margin-top:3px; }
+  .bar { max-width:1000px; margin:18px auto 0; padding:0 24px; display:flex; gap:12px; align-items:center; }
+  button { font:inherit; font-weight:700; background:#111; color:#fff; border:none;
+    border-radius:10px; padding:10px 18px; cursor:pointer; }
+  button:active { opacity:.7; }
+  .scroll { overflow-x:auto; padding:14px 24px; margin-top:8px; }
+  .cells { white-space:nowrap; }
+  .cells span { display:inline-block; width:16px; text-align:center;
+    font:700 13px/24px "Consolas","SF Mono",monospace; }
+  .o { color:#1257c4; }            /* odd  = blue  */
+  .e { color:#c41212; }            /* even = red   */
+  .lead { background:#e6e6e6; }    /* target lead-in (digits 1–2) */
+  .tap  { background:#ffe066; }    /* TAP required (digit 3+)     */
+  .stats { max-width:1000px; margin:6px auto 40px; padding:0 24px;
+    display:flex; gap:10px; flex-wrap:wrap; }
+  .chip { background:#fff; border:1px solid #ddd; border-radius:20px;
+    padding:7px 14px; font-size:13px; }
+  .chip b { font-size:15px; }
+  .legend { max-width:1000px; margin:0 auto; padding:4px 24px; font-size:12.5px; color:#444;
+    display:flex; gap:16px; flex-wrap:wrap; }
+  .sw { display:inline-block; width:16px; height:16px; border:1px solid #ccc;
+    border-radius:3px; vertical-align:middle; margin-right:4px; }
+</style>
+
+<header>
+  <h1>DAWOE — difficulty playground</h1>
+  <p class="sub">Drag the sliders to reshape a ~175-digit sequence. A run of ≥3 same-parity
+  digits is a <b>target</b> (tap on the 3rd digit, yellow). <b>Simple</b> targets are exactly
+  3 in a row (one tap); <b>difficult</b> targets are longer (4–8) and need a tap on every digit
+  from the 3rd on. Gaps between targets vary randomly up to your max. Sandbox for intuition —
+  the real bank also matches decoy density and validates every sequence.</p>
+</header>
+
+<div class="panel">
+  <div class="ctl">
+    <label>Max gap: <span class="val" id="vGap">10</span> digits</label>
+    <input type="range" id="gap" min="1" max="10" value="10" step="1">
+    <div class="hint">separations vary randomly from 1 to this max (not fixed)</div>
+  </div>
+  <div class="ctl">
+    <label>Odd : even target runs: <span class="val" id="vRatio">50</span>% odd</label>
+    <input type="range" id="ratio" min="0" max="100" value="50" step="10">
+    <div class="hint">share of all target runs that are odd vs even</div>
+  </div>
+  <div class="ctl">
+    <label>Simple runs (3 in a row): <span class="val" id="vS">4</span></label>
+    <input type="range" id="simple" min="0" max="10" value="4" step="1">
+    <div class="hint">length exactly 3 → one tap each</div>
+  </div>
+  <div class="ctl">
+    <label>Difficult runs (4+): <span class="val" id="vN">6</span></label>
+    <input type="range" id="ntar" min="0" max="10" value="6" step="1">
+    <div class="hint">longer runs that keep going → continuation taps</div>
+  </div>
+  <div class="ctl">
+    <label>Tap events (difficult): <span class="val" id="vT">18</span></label>
+    <input type="range" id="taps" min="12" max="36" value="18" step="1">
+    <div class="hint">total taps across difficult runs (2–6 each = length 4–8)</div>
+  </div>
+</div>
+
+<div class="bar">
+  <button id="regen">↻ Regenerate (new random draw)</button>
+  <span class="legend">
+    <span><span class="sw" style="color:#1257c4;text-align:center;background:#fff;font:700 12px/16px monospace">7</span>odd</span>
+    <span><span class="sw" style="color:#c41212;text-align:center;background:#fff;font:700 12px/16px monospace">2</span>even</span>
+    <span><span class="sw" style="background:#e6e6e6"></span>lead-in</span>
+    <span><span class="sw" style="background:#ffe066"></span>TAP</span>
+  </span>
+</div>
+
+<div class="scroll"><div class="cells" id="strip"></div></div>
+<div class="stats" id="stats"></div>
+
+<script>
+  var LEN = 175, MIN_RUN = 3, MIN_DIFF_TAPS = 2, MAX_TAPS_PER_RUN = 6;
+  var ODDS = [1,3,5,7,9], EVENS = [0,2,4,6,8];
+  var isOdd = function (d) { return d % 2 === 1; };
+
+  function rint(n) { return Math.floor(Math.random() * n); }
+  function pick(a) { return a[rint(a.length)]; }
+  function shuffle(a) { for (var i = a.length - 1; i > 0; i--) { var j = rint(i + 1), t = a[i]; a[i] = a[j]; a[j] = t; } return a; }
+
+  function pushDigit(seq, odd) {
+    var pool = odd ? ODDS : EVENS, d;
+    do { d = pick(pool); } while (seq.length && d === seq[seq.length - 1]);
+    seq.push(d);
+  }
+  // Filler digit that never creates a run >= 3 (max filler run = 2 -> natural decoys).
+  function addFiller(seq) {
+    var n = seq.length;
+    if (n >= 2 && isOdd(seq[n - 1]) === isOdd(seq[n - 2])) pushDigit(seq, !isOdd(seq[n - 1]));
+    else pushDigit(seq, Math.random() < 0.5);
+  }
+  function addTarget(seq, odd, len) {
+    if (seq.length && isOdd(seq[seq.length - 1]) === odd) pushDigit(seq, !odd); // breaker
+    for (var i = 0; i < len; i++) pushDigit(seq, odd);
+  }
+
+  // Spread difficult tap events over the difficult runs: each gets 2 (length 4)
+  // first, then the remainder, capped at MAX_TAPS_PER_RUN (length 8).
+  function distributeTaps(nDiff, total) {
+    var taps = []; for (var i = 0; i < nDiff; i++) taps.push(MIN_DIFF_TAPS);
+    var rem = total - MIN_DIFF_TAPS * nDiff;
+    while (rem > 0) {
+      var av = []; for (i = 0; i < nDiff; i++) if (taps[i] < MAX_TAPS_PER_RUN) av.push(i);
+      if (!av.length) break;
+      taps[av[rint(av.length)]]++; rem--;
+    }
+    return taps;
+  }
+
+  function generate(maxGap, oddPct, nSimple, nDiff, diffTaps) {
+    var lengths = [];
+    for (var i = 0; i < nSimple; i++) lengths.push(3);                 // simple = length 3
+    distributeTaps(nDiff, diffTaps).forEach(function (t) { lengths.push(t + 2); }); // difficult = 4..8
+    shuffle(lengths);                                                  // mix simple & difficult order
+
+    var nTar = lengths.length;
+    var nOdd = Math.round(nTar * oddPct / 100);
+    var pars = []; for (i = 0; i < nTar; i++) pars.push(i < nOdd);
+    shuffle(pars);
+
+    var randGap = function () { return 1 + rint(maxGap); };            // separation in [1, maxGap]
+    var seq = [];
+    var w = randGap(); for (i = 0; i < w; i++) addFiller(seq);         // warm-up (also varies)
+    for (i = 0; i < nTar; i++) {
+      addTarget(seq, pars[i], lengths[i]);
+      if (i < nTar - 1) { var g = randGap(); for (var k = 0; k < g; k++) addFiller(seq); }
+    }
+    var guard = 0;
+    while (seq.length < LEN && guard++ < LEN * 3) addFiller(seq);      // pad toward 175 (filler only)
+    return seq;
+  }
+
+  function runs(seq) {
+    var out = [], i = 0;
+    while (i < seq.length) {
+      var p = isOdd(seq[i]), j = i + 1;
+      while (j < seq.length && isOdd(seq[j]) === p) j++;
+      out.push({ start: i, len: j - i }); i = j;
+    }
+    return out;
+  }
+
+  function render(maxGap, oddPct, nSimple, nDiff, diffTaps) {
+    var seq = generate(maxGap, oddPct, nSimple, nDiff, diffTaps);
+    var rs = runs(seq);
+    var role = {};
+    rs.forEach(function (r) {
+      if (r.len >= MIN_RUN) for (var o = 0; o < r.len; o++) role[r.start + o] = o < 2 ? "lead" : "tap";
+    });
+    var html = "";
+    for (var i = 0; i < seq.length; i++) {
+      var cls = isOdd(seq[i]) ? "o" : "e";
+      if (role[i]) cls += " " + role[i];
+      html += '<span class="' + cls + '">' + seq[i] + "</span>";
+    }
+    document.getElementById("strip").innerHTML = html;
+
+    var tgt = rs.filter(function (r) { return r.len >= MIN_RUN; });
+    var simple = tgt.filter(function (r) { return r.len === 3; }).length;
+    var diff = tgt.filter(function (r) { return r.len >= 4; }).length;
+    var taps = tgt.reduce(function (a, r) { return a + r.len - 2; }, 0);
+    var decoys = rs.filter(function (r) { return r.len === 2; }).length;
+    var odd = seq.filter(isOdd).length;
+    var seps = [];
+    for (i = 1; i < tgt.length; i++) seps.push(tgt[i].start - (tgt[i - 1].start + tgt[i - 1].len));
+    var meanSep = seps.length ? (seps.reduce(function (a, b) { return a + b; }, 0) / seps.length).toFixed(1) : "–";
+    var chips = [
+      ["Length", seq.length],
+      ["Simple runs", simple],
+      ["Difficult runs", diff],
+      ["Tap events (total)", taps],
+      ["Decoys (len-2)", decoys],
+      ["Odd : even digits", odd + " : " + (seq.length - odd)],
+      ["Mean gap", meanSep],
+    ];
+    document.getElementById("stats").innerHTML = chips
+      .map(function (c) { return '<span class="chip">' + c[0] + " &nbsp;<b>" + c[1] + "</b></span>"; })
+      .join("");
+  }
+
+  var gap = document.getElementById("gap"), ratio = document.getElementById("ratio"),
+      simple = document.getElementById("simple"), ntar = document.getElementById("ntar"),
+      taps = document.getElementById("taps");
+
+  // Difficult tap range depends on the difficult-run count (each run 2..6 taps).
+  function syncTaps() {
+    var n = +ntar.value;
+    if (n === 0) { taps.min = 0; taps.max = 0; taps.value = 0; taps.disabled = true; return; }
+    taps.disabled = false;
+    taps.min = n * MIN_DIFF_TAPS; taps.max = n * MAX_TAPS_PER_RUN;
+    if (+taps.value < n * MIN_DIFF_TAPS) taps.value = n * MIN_DIFF_TAPS;
+    if (+taps.value > n * MAX_TAPS_PER_RUN) taps.value = n * MAX_TAPS_PER_RUN;
+  }
+  function update() {
+    syncTaps();
+    document.getElementById("vGap").textContent = gap.value;
+    document.getElementById("vRatio").textContent = ratio.value;
+    document.getElementById("vS").textContent = simple.value;
+    document.getElementById("vN").textContent = ntar.value;
+    document.getElementById("vT").textContent = taps.value;
+    render(+gap.value, +ratio.value, +simple.value, +ntar.value, +taps.value);
+  }
+  [gap, ratio, simple, ntar, taps].forEach(function (el) { el.addEventListener("input", update); });
+  document.getElementById("regen").addEventListener("click", update);
+  update();
+</script>
+
+</body>
+</html>
